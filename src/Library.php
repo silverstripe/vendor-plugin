@@ -4,6 +4,7 @@ namespace SilverStripe\VendorPlugin;
 
 use Composer\IO\NullIO;
 use Composer\Json\JsonFile;
+use Composer\Util\Filesystem;
 use LogicException;
 use SilverStripe\VendorPlugin\Methods\ExposeMethod;
 
@@ -32,11 +33,21 @@ class Library
     protected $basePath = null;
 
     /**
-     * Install path of this library
+     * Install path of this library (symlinks resolved; used as the source when
+     * exposing resources and when reading composer.json)
      *
      * @var string
      */
     protected $path = null;
+
+    /**
+     * Composer install location of this library, with the final path component left
+     * unresolved so a symlinked path repository keeps its install path (e.g.
+     * vendor/<name>) rather than its symlink target. Used to build the public path.
+     *
+     * @var string
+     */
+    private $installPath = null;
 
     /**
      * Build a vendor module library
@@ -50,8 +61,23 @@ class Library
         $libraryPath,
         $name = null
     ) {
+        $filesystem = new Filesystem();
         $this->basePath = realpath($basePath ?? '');
         $this->path = realpath($libraryPath ?? '');
+
+        // Resolve the install path WITHOUT following a final-level symlink. For a path
+        // repository installed with "symlink": true, realpath() resolves to the symlink
+        // target (the module's source directory), which lies outside the project; that
+        // makes getRelativePath() return a mangled path and the exposed resources end up
+        // somewhere other than vendor/<name>, so the URLs the framework generates 404.
+        // Resolving only the parent keeps the install location under the project while
+        // still canonicalising any symlinks higher up the tree. See issue #34.
+        $libraryPath = $libraryPath ?? '';
+        $parentPath = realpath(dirname($libraryPath));
+        $this->installPath = $parentPath
+            ? $filesystem->normalizePath($parentPath . '/' . basename($libraryPath))
+            : $filesystem->normalizePath($libraryPath);
+
         $this->name = $name;
     }
 
@@ -138,7 +164,10 @@ class Library
      */
     public function getRelativePath()
     {
-        return trim(substr($this->path ?? '', strlen($this->basePath ?? '')), Library::TRIM_CHARS ?? '');
+        $filesystem = new Filesystem();
+        $basePath = $filesystem->normalizePath($this->basePath ?: '');
+
+        return trim(substr($this->installPath ?? '', strlen($basePath)), Library::TRIM_CHARS ?? '');
     }
 
     /**
